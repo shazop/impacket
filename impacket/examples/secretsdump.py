@@ -85,7 +85,7 @@ from impacket.smb3structs import FILE_READ_DATA, FILE_SHARE_READ
 from impacket.nt_errors import STATUS_MORE_ENTRIES
 from impacket.structure import Structure
 from impacket.structure import hexdump
-from impacket.uuid import string_to_bin
+from impacket.uuid import EMPTY_UUID, bin_to_string, string_to_bin
 from impacket.crypto import transformKey
 from impacket.krb5 import constants
 from impacket.krb5.asn1 import Ticket as TicketAsn1, EncTicketPart, AP_REQ, seq_set, Authenticator, TGS_REQ, \
@@ -2882,7 +2882,7 @@ class NTDSHashes:
     def __init__(self, ntdsFile, bootKey, isRemote=False, history=False, noLMHash=True, remoteOps=None,
                  useVSSMethod=False, remoteSSMethodWMINTDS=False, justNTLM=False, pwdLastSet=False, resumeSession=None, outputFileName=None,
                  justUser=None, skipUser=None, ldapFilter=None, printUserStatus=False, localDomainSid=None,
-                 trustKeys=False, domainFQDN=None, justTrustKeys=False, securityHive=None,
+                 trustKeys=False, domainFQDN=None, justTrustKeys=False, securityHive=None, printObjectGuid=False,
                  perSecretCallback = lambda secretType, secret : _print_helper(secret),
                  resumeSessionMgr=ResumeSessionMgrInFile):
         self.__bootKey = bootKey
@@ -2899,6 +2899,7 @@ class NTDSHashes:
         self.__remoteOps = remoteOps
         self.__pwdLastSet = pwdLastSet
         self.__printUserStatus = printUserStatus
+        self.__printObjectGuid = printObjectGuid
         self.__localDomainSid = localDomainSid
         if self.__NTDS is not None:
             self.__ESEDB = ESENT_DB(ntdsFile, isRemote = isRemote)
@@ -2920,6 +2921,7 @@ class NTDSHashes:
 		# If in the future someone finds other columns containing interesting things please extend ths table.
         self.__filter_tables_usersecret = {
             self.NAME_TO_INTERNAL['objectSid'] : 1,
+            self.NAME_TO_INTERNAL['objectGUID'] : 1,
             self.NAME_TO_INTERNAL['dBCSPwd'] : 1,
             self.NAME_TO_INTERNAL['name'] : 1,
             self.NAME_TO_INTERNAL['sAMAccountType'] : 1,
@@ -2934,6 +2936,26 @@ class NTDSHashes:
             self.NAME_TO_INTERNAL['pekList'] : 1,
 
         }
+
+    @staticmethod
+    def _formatObjectGuid(rawGuid):
+        if rawGuid is None:
+            return 'N/A'
+        try:
+            if hasattr(rawGuid, 'getData'):
+                rawGuid = rawGuid.getData()
+            if isinstance(rawGuid, (bytes, str)) and len(rawGuid) == 32:
+                guidBytes = unhexlify(rawGuid)
+            elif isinstance(rawGuid, bytes) and len(rawGuid) == 16:
+                guidBytes = rawGuid
+            else:
+                return 'N/A'
+            if guidBytes == EMPTY_UUID:
+                return 'N/A'
+            return bin_to_string(guidBytes).lower()
+        except Exception as e:
+            LOG.debug('Failed to parse objectGUID: %s', e)
+            return 'N/A'
 
     @classmethod
     def __getOfflineDatatableSidComponents(cls, objectSid, minimumSubAuthorityCount, context):
@@ -3312,6 +3334,9 @@ class NTDSHashes:
                 answer = "%s (pwdLastSet=%s)" % (answer, pwdLastSet)
             if self.__printUserStatus is True:
                 answer = "%s (status=%s)" % (answer, userAccountStatus)
+            if getattr(self, '_NTDSHashes__printObjectGuid', False) is True:
+                objectGuid = self._formatObjectGuid(record.get(self.NAME_TO_INTERNAL['objectGUID']))
+                answer = "%s (objectGUID=%s)" % (answer, objectGuid)
 
             self.__perSecretCallback(NTDSHashes.SECRET_TYPE.NTDS, answer)
 
@@ -3460,6 +3485,13 @@ class NTDSHashes:
                 answer = "%s (pwdLastSet=%s)" % (answer, pwdLastSet)
             if self.__printUserStatus is True:
                 answer = "%s (status=%s)" % (answer, userAccountStatus)
+            if getattr(self, '_NTDSHashes__printObjectGuid', False) is True:
+                try:
+                    rawGuid = record['pmsgOut'][replyVersion]['pObjects']['Entinf']['pName']['Guid']
+                except Exception:
+                    rawGuid = None
+                objectGuid = self._formatObjectGuid(rawGuid)
+                answer = "%s (objectGUID=%s)" % (answer, objectGuid)
             self.__perSecretCallback(NTDSHashes.SECRET_TYPE.NTDS, answer)
 
             if outputFile is not None:

@@ -16,9 +16,11 @@ import unittest
 from unittest import mock
 from tests import RemoteTestCase
 
-from impacket.dcerpc.v5 import samr
+from impacket.dcerpc.v5 import dtypes, samr
 from impacket.examples.secretsdump import LocalOperations, RemoteOperations, SAMHashes, LSASecrets, NTDSHashes
+from impacket.ldap.ldaptypes import LDAP_SID
 from impacket.smbconnection import SMBConnection
+from impacket.uuid import EMPTY_UUID
 
 LOCAL_SYSTEM_HIVE = os.path.join("tests", "data", "secretsdump_local_SYSTEM")
 LOCAL_SECURITY_HIVE = os.path.join("tests", "data", "secretsdump_local_SECURITY")
@@ -272,6 +274,7 @@ class Options(object):
     k=False
     no_pass=False
     ntds=None
+    object_guid=False
     outputfile=None
     pwd_last_set=False
     resumefile=None
@@ -441,6 +444,107 @@ class NTDSHashesUnitTests(unittest.TestCase):
 
         with self.assertRaisesRegex(struct.error, 'length shorter than the fixed header'):
             samr.unpack_user_properties(invalid_header)
+
+    def test_filter_tables_includes_object_guid(self):
+        ntds = NTDSHashes(None, b'\x00' * 16, printObjectGuid=True)
+        self.assertIn(NTDSHashes.NAME_TO_INTERNAL['objectGUID'], ntds._NTDSHashes__filter_tables_usersecret)
+
+    def test_format_object_guid_variants(self):
+        raw_guid = bytes.fromhex('33221100554477668899aabbccddeeff')
+        expected = '00112233-4455-6677-8899-aabbccddeeff'
+
+        self.assertEqual(expected, NTDSHashes._formatObjectGuid(raw_guid))
+        self.assertEqual(expected, NTDSHashes._formatObjectGuid(raw_guid.hex().encode('ascii')))
+        self.assertEqual(expected, NTDSHashes._formatObjectGuid(raw_guid.hex()))
+
+        ndr_guid = dtypes.GUID()
+        ndr_guid['Data'] = raw_guid
+        self.assertEqual(expected, NTDSHashes._formatObjectGuid(ndr_guid))
+
+        self.assertEqual('N/A', NTDSHashes._formatObjectGuid(EMPTY_UUID))
+        self.assertEqual('N/A', NTDSHashes._formatObjectGuid(None))
+        self.assertEqual('N/A', NTDSHashes._formatObjectGuid(b'short'))
+
+    def test_decrypt_hash_offline_object_guid_option(self):
+        sid = LDAP_SID()
+        sid.fromCanonical('S-1-5-21-1111111111-2222222222-3333333333-500')
+        guid_hex = b'33221100554477668899aabbccddeeff'
+        record = {
+            NTDSHashes.NAME_TO_INTERNAL['name']: 'Administrator',
+            NTDSHashes.NAME_TO_INTERNAL['objectSid']: sid.getData().hex().encode('ascii'),
+            NTDSHashes.NAME_TO_INTERNAL['objectGUID']: guid_hex,
+            NTDSHashes.NAME_TO_INTERNAL['dBCSPwd']: None,
+            NTDSHashes.NAME_TO_INTERNAL['unicodePwd']: None,
+            NTDSHashes.NAME_TO_INTERNAL['userPrincipalName']: None,
+            NTDSHashes.NAME_TO_INTERNAL['sAMAccountName']: 'Administrator',
+            NTDSHashes.NAME_TO_INTERNAL['pwdLastSet']: None,
+            NTDSHashes.NAME_TO_INTERNAL['userAccountControl']: None,
+        }
+
+        for print_guid in (False, True):
+            output = []
+            ntds = NTDSHashes(
+                None,
+                b'\x00' * 16,
+                useVSSMethod=True,
+                printObjectGuid=print_guid,
+                perSecretCallback=lambda _stype, line: output.append(line),
+            )
+            ntds._NTDSHashes__decryptHash(record)
+            self.assertEqual(1, len(output))
+            if print_guid:
+                self.assertIn('(objectGUID=00112233-4455-6677-8899-aabbccddeeff)', output[0])
+            else:
+                self.assertNotIn('objectGUID=', output[0])
+
+    def test_decrypt_hash_drsuapi_object_guid_option(self):
+        ndr_guid = dtypes.GUID()
+        ndr_guid['Data'] = bytes.fromhex('33221100554477668899aabbccddeeff')
+        sid = LDAP_SID()
+        sid.fromCanonical('S-1-5-21-1111111111-2222222222-3333333333-500')
+
+        sam_attr = {
+            'attrTyp': NTDSHashes.NAME_TO_ATTRTYP['sAMAccountName'],
+            'AttrVal': {'valCount': 1, 'pAVal': [{'pVal': [b'krbtgt'.decode('ascii').encode('utf-16le')]}]},
+        }
+        lm_attr = {
+            'attrTyp': NTDSHashes.NAME_TO_ATTRTYP['dBCSPwd'],
+            'AttrVal': {'valCount': 0, 'pAVal': []},
+        }
+        nt_attr = {
+            'attrTyp': NTDSHashes.NAME_TO_ATTRTYP['unicodePwd'],
+            'AttrVal': {'valCount': 0, 'pAVal': []},
+        }
+        record = {
+            'pdwOutVersion': 6,
+            'pmsgOut': {
+                'V6': {
+                    'pNC': {'StringName': 'CN=krbtgt,CN=Users,DC=corp,DC=local\x00'},
+                    'pObjects': {
+                        'Entinf': {
+                            'pName': {'Sid': sid.getData(), 'Guid': ndr_guid},
+                            'AttrBlock': {'pAttr': [sam_attr, lm_attr, nt_attr]},
+                        }
+                    },
+                }
+            },
+        }
+
+        for print_guid in (False, True):
+            output = []
+            ntds = NTDSHashes(
+                None,
+                b'\x00' * 16,
+                useVSSMethod=False,
+                printObjectGuid=print_guid,
+                perSecretCallback=lambda _stype, line: output.append(line),
+            )
+            ntds._NTDSHashes__decryptHash(record, prefixTable=None)
+            self.assertEqual(1, len(output))
+            if print_guid:
+                self.assertIn('(objectGUID=00112233-4455-6677-8899-aabbccddeeff)', output[0])
+            else:
+                self.assertNotIn('objectGUID=', output[0])
 
 
 class SecretsDumpTests(RemoteTestCase):

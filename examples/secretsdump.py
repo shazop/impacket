@@ -114,6 +114,7 @@ class DumpSecrets:
         self.__skipUser = options.skip_user
         self.__pwdLastSet = options.pwd_last_set
         self.__printUserStatus = options.user_status
+        self.__printObjectGuid = getattr(options, 'object_guid', False)
         self.__resumeFileName = options.resumefile
         self.__canProcessSAMLSA = True
         self.__kdcHost = options.dc_ip
@@ -336,7 +337,8 @@ class DumpSecrets:
                                                skipUser=self.__skipUser, ldapFilter=self.__ldapFilter,
                                                printUserStatus=self.__printUserStatus, localDomainSid=localDomainSid,
                                                trustKeys=self.__trustKeys, domainFQDN=self.__domain,
-                                               justTrustKeys=self.__justTrustKeys, securityHive=self.__securityHive)
+                                               justTrustKeys=self.__justTrustKeys, securityHive=self.__securityHive,
+                                               printObjectGuid=self.__printObjectGuid)
                 try:
                     self.__NTDSHashes.dump()
                 except Exception as e:
@@ -466,6 +468,8 @@ if __name__ == '__main__':
                        help='Shows pwdLastSet attribute for each NTDS.DIT account. Doesn\'t apply to -outputfile data')
     group.add_argument('-user-status', action='store_true', default=False,
                        help='Display whether or not the user is disabled')
+    group.add_argument('-object-guid', action='store_true', default=False,
+                       help='Display the Object GUID for each NTDS.DIT account')
     group.add_argument('-history', action='store_true',
                        help='Dump password history (NTDS and SAM hashes), LSA secrets OldVal, and previous trust keys')
 
